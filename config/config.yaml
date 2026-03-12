@@ -1,0 +1,190 @@
+# ============================================================
+# Risk-Aware Active VLA — Master Configuration
+# ============================================================
+
+project:
+  name: "risk_aware_vla"
+  seed: 42
+  device: "cuda"           # "cuda" or "cpu"
+  log_dir: "logs/"
+  checkpoint_dir: "checkpoints/"
+  use_wandb: false
+
+# -------------------------------------------------------
+# CARLA Simulator
+# -------------------------------------------------------
+carla:
+  host: "localhost"
+  port: 2000
+  timeout: 20.0
+  town: "Town03"
+  fps: 20
+  num_vehicles: 30
+  num_pedestrians: 20
+  camera:
+    width: 640
+    height: 480
+    fov: 90
+  weather_presets:
+    - "ClearNoon"
+    - "CloudyNoon"
+    - "WetNoon"
+    - "HardRainNoon"
+    - "ClearSunset"
+
+# -------------------------------------------------------
+# Perception Stack
+# -------------------------------------------------------
+perception:
+  backbone:
+    model: "vit_base_patch14_dinov2"
+    pretrained: true
+    freeze: true
+    output_dim: 768
+  yolo:
+    model: "yolov8m.pt"
+    conf_threshold: 0.35
+    iou_threshold: 0.45
+    classes: [0, 2, 5, 7]   # person, car, bus, truck
+    track: true
+  depth:
+    model: "depth-anything/Depth-Anything-V2-Base-hf"
+    max_depth: 80.0
+  lane:
+    model: "ultra_fast_lane"
+    conf_threshold: 0.5
+  pip:
+    model_path: "checkpoints/pip_model.pth"
+    clip_len: 16
+    input_size: [224, 224]
+
+# -------------------------------------------------------
+# Latent State
+# -------------------------------------------------------
+latent:
+  dim: 10
+  # [ol, oc, or, pcoll, TTC, pcross, dped, v, elane, yaw_rate]
+  names: ["ol", "oc", "or", "pcoll", "TTC", "pcross", "dped", "v", "elane", "yaw_rate"]
+  prob_indices: [0, 1, 2, 3, 5]   # indices that are probabilities (0-1)
+  pcoll_weights:
+    alpha1: 1.0   # TTC weight
+    alpha2: 0.8   # pcross weight
+    alpha3: 0.6   # oc weight
+    alpha4: 0.3   # speed weight
+    alpha5: 0.5   # dped weight
+  ttc_max: 10.0
+  dped_max: 50.0
+  speed_max: 15.0
+  yaw_rate_max: 1.5
+
+# -------------------------------------------------------
+# SSL (Stage 4)
+# -------------------------------------------------------
+ssl:
+  epochs: 50
+  batch_size: 64
+  lr: 1e-4
+  weight_decay: 1e-4
+  lambda_var: 1.0
+  lambda_cov: 0.04
+  proj_dim: 256
+  augmentations:
+    color_jitter: 0.4
+    gray_scale: 0.2
+    gaussian_blur: 0.5
+    horizontal_flip: 0.5
+    random_crop: 0.8
+
+# -------------------------------------------------------
+# Fusion Head (Stage 5)
+# -------------------------------------------------------
+fusion:
+  hidden_dims: [512, 256, 128]
+  dropout: 0.1
+  epochs: 100
+  batch_size: 64
+  lr: 1e-3
+  weight_decay: 1e-4
+  lambda_ssl: 0.1
+  lambda_z: 1.0
+  noise_aware: true
+
+# -------------------------------------------------------
+# Domain Randomization (Stage 6)
+# -------------------------------------------------------
+domain_rand:
+  enabled: true
+  weather_change_prob: 0.5
+  blur_prob: 0.3
+  noise_prob: 0.3
+  brightness_range: [0.5, 1.5]
+  contrast_range: [0.7, 1.3]
+
+# -------------------------------------------------------
+# RL — PPO (Stage 7)
+# -------------------------------------------------------
+ppo:
+  total_timesteps: 1_000_000
+  n_steps: 2048
+  batch_size: 256
+  n_epochs: 10
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_range: 0.2
+  ent_coef: 0.01
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  learning_rate: 3e-4
+  reward:
+    progress_scale: 1.0
+    lane_penalty: 0.5
+    jerk_penalty: 0.1
+    collision_penalty: 10.0
+    unsafe_speed_penalty: 0.3
+    near_miss_penalty: 2.0
+
+# -------------------------------------------------------
+# CVaR (Stage 8)
+# -------------------------------------------------------
+cvar:
+  alpha: 0.05          # worst 5%
+  beta: 0.5            # blend: (1-beta)*E[R] + beta*CVaR
+  enabled: true
+
+# -------------------------------------------------------
+# Active Peeking (Stage 9)
+# -------------------------------------------------------
+peeking:
+  enabled: true
+  reward_scale: 0.3
+  occlusion_threshold: 0.6    # trigger peeking above this
+  peek_speed_limit: 2.0       # m/s max speed during peek
+
+# -------------------------------------------------------
+# LLM Explainer (Stage 11)
+# -------------------------------------------------------
+llm:
+  model: "mistralai/Mistral-7B-Instruct-v0.2"
+  max_new_tokens: 128
+  temperature: 0.1
+  freq_hz: 1           # generate explanation every N steps
+  device: "cuda"
+
+# -------------------------------------------------------
+# Evaluation
+# -------------------------------------------------------
+eval:
+  n_episodes: 100
+  scenes:
+    - "easy_clear"
+    - "visible_pedestrian"
+    - "hidden_pedestrian"
+    - "blind_corner"
+    - "domain_randomized"
+  metrics:
+    - "collision_rate"
+    - "success_rate"
+    - "route_completion"
+    - "cvar_return"
+    - "latent_rmse"
+    - "explanation_correctness"
